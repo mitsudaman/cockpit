@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  ROOT, CASES_DIR, STATUSES, listCases, readCase, writeCase, normalize, applyPatch, addLog, readMemory, readReport, readReportSibling, reportMtime, readDirLabels, readDirColors, readConfig, readLinks, readLinkFile, INBOX_DIR, listInbox, readInbox, addAnswer,
+  ROOT, CASES_DIR, STATUSES, listCases, readCase, writeCase, normalize, applyPatch, addLog, readMemory, readReport, readReportSibling, reportMtime, readDirLabels, readDirColors, readConfig, readLinks, readLinkFile, INBOX_DIR, listInbox, readInbox, addAnswer, readDecisions, addDecision,
 } from './lib.mjs';
 
 const PORT = Number(process.env.PORT || 4747);
@@ -22,6 +22,13 @@ function allowed(req) {
   return (!origin || ORIGINS.includes(origin)) && /^application\/json/.test(req.headers['content-type'] || '');
 }
 const FONT_LINKS = /<link[^>]+fonts\.(googleapis|gstatic)\.com[^>]*>\n?/g;
+// このPCだけの見た目（data/config.json）。fontScale: 文字の倍率（レポートにもかかる）、hideDrawer: 詳細画面の右の欄を出さない
+function withLocalLook(html) {
+  const { fontScale, hideDrawer } = readConfig();
+  if (typeof fontScale === 'number' && fontScale >= 0.5 && fontScale <= 3) html = html.replace('</head>', `<style>:root{--fs:${fontScale}}</style>\n</head>`);
+  if (hideDrawer === true) html = html.replace('<body>', '<body class="no-drawer">');
+  return html;
+}
 
 // Artifact 向けに書いた HTML は、表示側が足す基本スタイル（画像を幅に収める）を前提にしている。
 // 同じものを head の先頭に入れて、レポート自身の CSS で上書きできるようにする
@@ -117,7 +124,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && url.pathname === '/') {
       const html = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8');
-      return send(res, 200, SAFE ? html.replace(FONT_LINKS, '') : html, 'text/html; charset=utf-8');
+      return send(res, 200, withLocalLook(SAFE ? html.replace(FONT_LINKS, '') : html), 'text/html; charset=utf-8');
     }
     if (req.method === 'GET' && url.pathname === '/api/cases') return send(res, 200, snapshot());
     if (req.method === 'GET' && url.pathname === '/api/events') {
@@ -169,6 +176,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/inbox-kit.js') {
       return send(res, 200, fs.readFileSync(path.join(ROOT, 'public', 'inbox-kit.js'), 'utf8'), 'text/javascript; charset=utf-8');
     }
+    // 現在地レポートの「選んで Claude に送る」。案件データへの読み書きだけなので安全モードでも使える
+    if (req.method === 'GET' && url.pathname === '/report-kit.js') {
+      return send(res, 200, fs.readFileSync(path.join(ROOT, 'public', 'report-kit.js'), 'utf8'), 'text/javascript; charset=utf-8');
+    }
+    const dm = url.pathname.match(/^\/api\/decisions\/([^/]+)$/);
+    if (dm && req.method === 'GET') return send(res, 200, readDecisions(dm[1]));
+    if (dm && req.method === 'POST') return send(res, 201, addDecision(dm[1], await readBody(req)));
     // サイドバーの「VS CODE」。dirs.json に書いたフォルダだけを、開いている VS Code のウィンドウごと前に出す
     if (req.method === 'POST' && url.pathname === '/api/vscode') {
       // 他のサイトから勝手に叩かれないよう、JSON で送られたものだけ受ける

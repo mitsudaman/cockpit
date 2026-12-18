@@ -17,13 +17,14 @@ export const CONFIG_FILE = path.join(path.dirname(CASES_DIR), 'config.json');
 
 export function tildify(p) {
   const home = os.homedir();
-  return p === home || p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p;
+  const t = p === home || p.startsWith(home + path.sep) ? '~' + p.slice(home.length) : p;
+  return t.split(path.sep).join('/');
 }
 
 // worktree から呼ばれても本体リポジトリのディレクトリにまとめる
 export function detectDir(cwd = process.cwd()) {
   try {
-    const common = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const common = path.resolve(execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim());
     if (common.endsWith(`${path.sep}.git`)) return tildify(path.dirname(common));
   } catch {}
   return tildify(cwd);
@@ -231,6 +232,51 @@ export function addAnswer({ name, picks = {}, note = '' }) {
   const a = { name, picks, note: String(note).slice(0, 4000), at: new Date().toISOString() };
   fs.appendFileSync(ANSWERS_FILE, JSON.stringify(a) + '\n');
   return a;
+}
+
+// 現在地レポートで選ばれた答え。案件ごとに1ファイル（{answers: [{at, received_at, picks: [{q, title, choice, label, note}]}]}）
+// received_at は Claude が受け取った時刻。待っていない間に送られた答えも残り、次の wait-report で渡る
+export const DECISIONS_DIR = path.join(path.dirname(CASES_DIR), 'decisions');
+export function readDecisions(id) {
+  assertId(id);
+  const p = path.join(DECISIONS_DIR, `${id}.json`);
+  return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : { answers: [] };
+}
+function writeDecisions(id, data) {
+  fs.mkdirSync(DECISIONS_DIR, { recursive: true });
+  const p = path.join(DECISIONS_DIR, `${id}.json`);
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+  fs.renameSync(tmp, p);
+}
+export function addDecision(id, { picks } = {}) {
+  const c = readCase(id);
+  if (!c || !reportFile(c.report)) throw new Error(`${id} のレポートがありません`);
+  if (!Array.isArray(picks) || !picks.length || picks.length > 50) throw new Error('選択がありません');
+  const text = (v, max) => String(v ?? '').slice(0, max);
+  const a = {
+    at: new Date().toISOString(),
+    received_at: '',
+    picks: picks.map((p) => {
+      if (!p?.q || !p?.choice) throw new Error('選択の形が正しくありません');
+      return { q: text(p.q, 80), title: text(p.title, 200), choice: text(p.choice, 80), label: text(p.label, 200), note: text(p.note, 1000) };
+    }),
+  };
+  const d = readDecisions(id);
+  d.answers.push(a);
+  writeDecisions(id, d);
+  writeCase(addLog(c, `レポートで選択: ${a.picks.map((p) => `${p.title} → ${p.label}${p.note ? `（${p.note}）` : ''}`).join(' ／ ')}`));
+  return a;
+}
+// まだ渡していない答えを返し、受け取り済みにする
+export function takeDecisions(id) {
+  const d = readDecisions(id);
+  const fresh = d.answers.filter((a) => !a.received_at);
+  if (!fresh.length) return [];
+  const now = new Date().toISOString();
+  for (const a of fresh) a.received_at = now;
+  writeDecisions(id, d);
+  return fresh;
 }
 
 function reportFile(p) {

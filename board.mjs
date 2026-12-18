@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 案件ボードの CLI。Claude はどのチャットからでもこれで更新する（サーバーが止まっていても書ける）
 import {
-  STATUSES, STATUS_IDS, STEP_STATES, listCases, readCase, writeCase, normalize, applyPatch, addLog, detectDir, readDirLabels, readAnswers,
+  STATUSES, STATUS_IDS, STEP_STATES, listCases, readCase, writeCase, normalize, applyPatch, addLog, detectDir, readDirLabels, readAnswers, takeDecisions,
 } from './lib.mjs';
 
 const USAGE = `使い方:
@@ -16,6 +16,8 @@ const USAGE = `使い方:
   board link <id> <ラベル> [URL]             リンクを追加
   board wait <INBOXのファイル名> [timeout=秒]  見本で「決定」が押されるまで待ち、選択を JSON で出す
                                              （Claude は run_in_background で動かし、終わったら続きをやる）
+  board wait-report <id> [timeout=秒]        現在地レポートで選ばれた答えを JSON で出す。未受け取りの分があればすぐ、
+                                             なければ届くまで待つ（timeout=0 なら待たない）。run_in_background で動かす
 
 key: title dir project client status ball waiting_on next summary branch memory
 status: ${STATUS_IDS.join(' / ')}
@@ -135,9 +137,23 @@ async function wait(name, args) {
   throw new Error(`${timeout}秒待ちましたが決定はありませんでした`);
 }
 
+// レポートからの答えを待つ。待っていない間に届いた分も取りこぼさない
+async function waitReport(id, args) {
+  mustRead(id);
+  const { timeout = 24 * 3600 } = parseKV(args);
+  const end = Date.now() + Number(timeout) * 1000;
+  for (;;) {
+    const got = takeDecisions(id);
+    if (got.length) return console.log(JSON.stringify(got, null, 2));
+    if (Date.now() >= end) return console.log('まだ答えは届いていません');
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
 try {
   const argv = process.argv.slice(2);
   if (argv[0] === 'wait') await wait(argv[1], argv.slice(2));
+  else if (argv[0] === 'wait-report') await waitReport(argv[1], argv.slice(2));
   else main(argv);
 } catch (e) {
   console.error(`エラー: ${e.message}`);
